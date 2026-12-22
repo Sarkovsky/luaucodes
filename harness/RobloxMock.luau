@@ -140,7 +140,13 @@ function RobloxMock.new(options)
 	end
 
 	-- Move the virtual clock forward, running everything that comes due
+	-- Pause/resume, like Studio's Pause button: a paused world runs nothing and its clock stands still
+	world.paused = false
+	function world.pause() world.paused = true end
+	function world.resume() world.paused = false end
+
 	function world.advance(dt)
+		if world.paused then return end
 		local target = world.now + dt
 		while true do
 			local bestIndex, best
@@ -216,13 +222,20 @@ function RobloxMock.new(options)
 		RemoteEvent = {},
 		ScreenGui = { ResetOnSpawn = true, Enabled = true },
 		TextLabel = { Size = NIL, Position = NIL, BackgroundTransparency = 0, BackgroundColor3 = NIL,
-			TextColor3 = NIL, TextSize = 14, TextWrapped = false, Text = "Label", TextScaled = false },
+			TextColor3 = NIL, TextSize = 14, TextWrapped = false, Text = "Label", TextScaled = false,
+			Visible = true, ZIndex = 1, AnchorPoint = NIL },
+		TextButton = { Size = NIL, Position = NIL, BackgroundTransparency = 0, BackgroundColor3 = NIL,
+			TextColor3 = NIL, TextSize = 14, TextWrapped = false, Text = "Button", TextScaled = false,
+			Visible = true, ZIndex = 1, AnchorPoint = NIL, AutoButtonColor = true },
+		Frame = { Size = NIL, Position = NIL, BackgroundTransparency = 0, BackgroundColor3 = NIL,
+			Visible = true, ZIndex = 1, AnchorPoint = NIL },
 		Script = { Source = "", Disabled = false, Enabled = true },
 		LocalScript = { Source = "", Disabled = false, Enabled = true },
 		ModuleScript = { Source = "" },
 		Player = { UserId = 0, DisplayName = "", Character = NIL },
+		Players = { LocalPlayer = NIL },
 		PlayerGui = {}, Backpack = {},
-		DataModel = {}, Workspace = {}, Players = {}, ReplicatedStorage = {},
+		DataModel = {}, Workspace = {}, ReplicatedStorage = {},
 		ServerScriptService = {}, ServerStorage = {}, StarterGui = {}, StarterPlayer = {},
 		TweenService = {}, Debris = {}, DataStoreService = {}, UserInputService = {},
 		RunService = {}, MessagingService = {}, MemoryStoreService = {},
@@ -232,12 +245,15 @@ function RobloxMock.new(options)
 		Humanoid = { "Died", "HealthChanged" },
 		RemoteEvent = { "OnServerEvent", "OnClientEvent" },
 		Players = { "PlayerAdded", "PlayerRemoving" },
+		TextButton = { "Activated", "MouseButton1Click" },
+		UserInputService = { "InputBegan", "InputEnded" },
 	}
 	local classIsA = {
 		Part = { "BasePart", "PVInstance" }, Model = { "PVInstance" },
 		Script = { "BaseScript", "LuaSourceContainer" }, LocalScript = { "BaseScript", "LuaSourceContainer" },
 		ModuleScript = { "LuaSourceContainer" }, ScreenGui = { "LayerCollector", "GuiBase" },
-		TextLabel = { "GuiObject", "GuiBase" },
+		TextLabel = { "GuiObject", "GuiBase" }, TextButton = { "GuiObject", "GuiBase", "GuiButton" },
+		Frame = { "GuiObject", "GuiBase" },
 	}
 
 	local methods = {}
@@ -469,12 +485,14 @@ function RobloxMock.new(options)
 			assert(isInstance(player) and player.ClassName == "Player", "FireClient: player argument must be a Player")
 			world.clientLog[player] = world.clientLog[player] or {}
 			table.insert(world.clientLog[player], { remote = self.Name, args = table.pack(...) })
+			if world.clientPlayer == player then self.OnClientEvent:Fire(...) end
 		end,
 		FireAllClients = function(self, ...)
 			for _, p in ipairs(world.Players:GetPlayers()) do self:FireClient(p, ...) end
 		end,
-		FireServer = function()
-			error("FireServer can only be called from the client")
+		FireServer = function(self, ...)
+			if not world.clientPlayer then error("FireServer can only be called from the client") end
+			self.OnServerEvent:Fire(world.clientPlayer, ...)
 		end,
 	}
 
@@ -614,7 +632,7 @@ function RobloxMock.new(options)
 			if parent then inst.Parent = parent end
 			return inst
 		end },
-		Vector3 = Vector3, CFrame = CFrame, Color3 = Color3, UDim2 = UDim2,
+		Vector3 = Vector3, CFrame = CFrame, Vector2 = { new = function(x, y) return { X = x or 0, Y = y or 0 } end }, Color3 = Color3, UDim2 = UDim2,
 		TweenInfo = TweenInfo, Enum = Enum, task = task,
 		typeof = mockTypeof, math = mockMath, os = mockOs,
 		print = function(...) out("print", ...) end,
@@ -718,6 +736,51 @@ function RobloxMock.new(options)
 		Players.PlayerRemoving:Fire(player)
 		player.Parent = nil
 		if player.Character then player.Character:Destroy() end
+	end
+
+	-- Run a LocalScript as `player`'s client (one client at a time; FireServer comes from this player)
+	function world.runLocalScript(scriptInst, player)
+		world.clientPlayer = player
+		world.Players.LocalPlayer = player
+		world.runScript(scriptInst)
+	end
+
+	-- The client presses a key, e.g. world.pressKey("P")
+	function world.pressKey(keyName, gameProcessed)
+		local input = { KeyCode = Enum.KeyCode[keyName], UserInputType = Enum.UserInputType.Keyboard }
+		world.game:GetService("UserInputService").InputBegan:Fire(input, gameProcessed or false)
+	end
+
+	-- The client clicks a TextButton
+	function world.click(button)
+		assert(button.ClassName == "TextButton", "world.click needs a TextButton")
+		button.Activated:Fire()
+		button.MouseButton1Click:Fire()
+	end
+
+	-- Print a GUI tree as lines a renderer can draw (used for screenshots)
+	function world.dumpGui(gui)
+		local function fmt(v)
+			if v == nil then return "-" end
+			if type(v) == "table" and v.X and type(v.X) == "table" then
+				return string.format("%g,%g,%g,%g", v.X.Scale, v.X.Offset, v.Y.Scale, v.Y.Offset)
+			end
+			if type(v) == "table" and v.R then return string.format("%g,%g,%g", v.R, v.G, v.B) end
+			if type(v) == "table" and v.X then return string.format("%g,%g", v.X, v.Y) end
+			return (tostring(v):gsub("[\t\n]", " "))
+		end
+		local function walk(inst, depth)
+			local c = inst.ClassName
+			if c == "Frame" or c == "TextLabel" or c == "TextButton" then
+				local text = (c ~= "Frame") and inst.Text or nil
+				realPrint(table.concat({ "GUI", depth, c, inst.Name, tostring(inst.Visible), fmt(inst.Size),
+					fmt(inst.Position), fmt(inst.AnchorPoint), fmt(inst.BackgroundColor3),
+					fmt(inst.BackgroundTransparency), fmt(text), fmt(c ~= "Frame" and inst.TextColor3 or nil),
+					fmt(c ~= "Frame" and inst.TextSize or nil), fmt(inst.ZIndex) }, "\t"))
+			end
+			for _, child in ipairs(inst:GetChildren()) do walk(child, depth + 1) end
+		end
+		walk(gui, 0)
 	end
 
 	-- Simulate a client calling RemoteEvent:FireServer(...)

@@ -1,0 +1,1 @@
+- Run one spec only by bundling, then dropping other specs from generated/project.luau; examples/coins now has a pause/settings screen (PauseMenu.client.lua) and the engine supports world.pause/resume, runLocalScript, pressKey, click and dumpGui.
